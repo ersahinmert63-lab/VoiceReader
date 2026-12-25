@@ -2,7 +2,9 @@
 
 Android için **Jetpack Compose** ile geliştirilmiş modern, Türkçe arayüzlü, uyarlanabilir (katlanabilir ekran destekli) sesli kitap okuyucu uygulaması.
 
-## Özellikler (v2.3.0)
+## Özellikler (v2.4.0)
+
+- **120 FPS Animasyon & Haptik Deneyim (v2.4.0)**: `AudioDock` arkasında harmonik `LivingAudioRibbon` dalgası, üst çubukta yaylı `ReadingProgressRail`, şekil değiştiren (circle → squircle) + sonar halkalı Oynat/Durdur butonu, kayan hız/paragraf sayaçları, aktif paragrafta nefes alan kenar ışıması, sıçrayan yer imi rozeti ve dokunsal (haptic) geri bildirim.
 
 - **Yalnızca 2 TTS Motoru**:
   - **Telefon TTS**: Cihazdaki sistem ses motorları (**YerelSes TTS** kuruluysa `"Yerel AI · %100 Çevrimdışı (Önerilen)"` olarak vurgulanır).

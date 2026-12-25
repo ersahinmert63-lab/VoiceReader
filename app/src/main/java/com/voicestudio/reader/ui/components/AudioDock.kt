@@ -5,9 +5,12 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -55,6 +58,8 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -92,11 +97,13 @@ fun AudioDock(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalReaderPalette.current
+    val haptic = LocalHapticFeedback.current
     val activeAccent by animateColorAsState(
         targetValue = if (engineMode == TtsEngineMode.GEMINI_TTS) palette.accentSecondary else palette.accent,
         animationSpec = tween(280, easing = VoiceReaderEasing),
         label = "dockAccent"
     )
+    val secondaryAccent = if (engineMode == TtsEngineMode.GEMINI_TTS) palette.accent else palette.accentSecondary
     val onAccentColor = if (engineMode == TtsEngineMode.GEMINI_TTS) Color.White else palette.accentOnAccent
 
     Surface(
@@ -108,11 +115,28 @@ fun AudioDock(
         border = BorderStroke(1.dp, palette.borderStrong),
         shadowElevation = if (palette.isDark) 20.dp else 10.dp
     ) {
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp)
+                .clip(RoundedCornerShape(24.dp))
         ) {
+            // Subtle 120 FPS harmonic ribbon behind top half of dock
+            LivingAudioRibbon(
+                isPlaying = isPlaying,
+                isLoading = isLoadingAudio,
+                accent = activeAccent,
+                secondary = secondaryAccent,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(62.dp)
+                    .align(Alignment.TopCenter)
+            )
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+            ) {
             // Top Status Row: Waveform + Engine/Voice/Mood + Paragraph Counter
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -179,22 +203,32 @@ fun AudioDock(
                     }
                     SpeedPill(
                         speed = playbackSpeed,
-                        onClick = onCycleSpeed
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onCycleSpeed()
+                        }
                     )
                     val isBatch = activeBatchRange != null && activeBatchRange.second > activeBatchRange.first
-                    Text(
-                        text = if (isBatch) {
-                            "P${activeBatchRange!!.first + 1}–${activeBatchRange.second + 1}/$paragraphCount"
-                        } else {
-                            "P${paragraphIndex + 1}/$paragraphCount"
-                        },
-                        color = palette.textMuted,
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        softWrap = false
-                    )
+                    val counterLabel = if (isBatch) {
+                        "P${activeBatchRange!!.first + 1}–${activeBatchRange.second + 1}/$paragraphCount"
+                    } else {
+                        "P${paragraphIndex + 1}/$paragraphCount"
+                    }
+                    AnimatedContent(
+                        targetState = counterLabel,
+                        transitionSpec = { ReaderMotion.counterTransform() },
+                        label = "pCounter"
+                    ) { label ->
+                        Text(
+                            text = label,
+                            color = palette.textMuted,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
             }
 
@@ -247,7 +281,10 @@ fun AudioDock(
                     ExpressiveChip(
                         enabled = expressiveMode,
                         accent = activeAccent,
-                        onClick = onToggleExpressive
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onToggleExpressive()
+                        }
                     )
                 }
 
@@ -257,7 +294,10 @@ fun AudioDock(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     BouncyIconCircle(
-                        onClick = onPrevParagraph,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onPrevParagraph()
+                        },
                         sizeDp = 38
                     ) {
                         Icon(
@@ -273,11 +313,17 @@ fun AudioDock(
                         isLoading = isLoadingAudio,
                         accent = activeAccent,
                         onAccent = onAccentColor,
-                        onClick = onPlayPause
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onPlayPause()
+                        }
                     )
 
                     BouncyIconCircle(
-                        onClick = onNextParagraph,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onNextParagraph()
+                        },
                         sizeDp = 38
                     ) {
                         Icon(
@@ -297,9 +343,13 @@ fun AudioDock(
                     TranslatePill(
                         enabled = liveTranslateEnabled,
                         accent = activeAccent,
-                        onClick = onToggleTranslate
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onToggleTranslate()
+                        }
                     )
                 }
+            }
             }
         }
     }
@@ -314,27 +364,49 @@ private fun BreathingPlayButton(
     onClick: () -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val transition = rememberInfiniteTransition(label = "halo")
-    val haloScale by transition.animateFloat(
-        initialValue = 0.96f,
-        targetValue = 1.24f,
+    val cornerRadius by animateDpAsState(
+        targetValue = if (isPlaying || isLoading) 14.dp else 23.dp,
+        animationSpec = spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMediumLow),
+        label = "playMorphCorner"
+    )
+    val transition = rememberInfiniteTransition(label = "sonar")
+    val ring1 by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1400, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
+            animation = tween(durationMillis = 1600, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart
         ),
-        label = "haloScale"
+        label = "sonar1"
+    )
+    val ring2 by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1600, delayMillis = 800, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "sonar2"
     )
 
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
-            .size(56.dp)
+            .size(58.dp)
             .drawBehind {
                 if (isPlaying || isLoading) {
+                    val baseR = size.minDimension * 0.38f
+                    val maxExtra = size.minDimension * 0.28f
+                    val c = Offset(size.width / 2f, size.height / 2f)
                     drawCircle(
-                        color = accent.copy(alpha = 0.28f),
-                        radius = (size.minDimension / 2f) * haloScale * 0.92f,
-                        center = Offset(size.width / 2f, size.height / 2f)
+                        color = accent.copy(alpha = (1f - ring1) * 0.32f),
+                        radius = baseR + ring1 * maxExtra,
+                        center = c
+                    )
+                    drawCircle(
+                        color = accent.copy(alpha = (1f - ring2) * 0.28f),
+                        radius = baseR + ring2 * maxExtra,
+                        center = c
                     )
                 }
             }
@@ -343,8 +415,8 @@ private fun BreathingPlayButton(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .size(46.dp)
-                .pressBounce(interactionSource, pressedScale = 0.88f)
-                .clip(CircleShape)
+                .pressBounce(interactionSource, pressedScale = 0.87f)
+                .clip(RoundedCornerShape(cornerRadius))
                 .background(accent)
                 .clickable(
                     interactionSource = interactionSource,
@@ -493,15 +565,21 @@ private fun SpeedPill(
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 6.dp)
     ) {
-        Text(
-            text = String.format(Locale.US, "%.1f×", speed),
-            color = palette.textPrimary,
-            fontSize = 10.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            fontFamily = FontFamily.Monospace,
-            maxLines = 1,
-            softWrap = false
-        )
+        AnimatedContent(
+            targetState = String.format(Locale.US, "%.1f×", speed),
+            transitionSpec = { ReaderMotion.counterTransform() },
+            label = "speedRoll"
+        ) { label ->
+            Text(
+                text = label,
+                color = palette.textPrimary,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = FontFamily.Monospace,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
     }
 }
 

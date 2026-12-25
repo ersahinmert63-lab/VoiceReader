@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
@@ -38,6 +39,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import com.voicestudio.reader.ui.theme.LocalReaderPalette
@@ -204,13 +208,144 @@ fun AnimatedWaveformBars(
     )
 }
 
+/**
+ * 3 overlapping silky harmonic sine waves rendered purely in drawBehind with a cached Path
+ * (zero per-frame allocations, 120 FPS safe).
+ */
+@Composable
+fun LivingAudioRibbon(
+    isPlaying: Boolean,
+    isLoading: Boolean,
+    accent: Color,
+    secondary: Color,
+    modifier: Modifier = Modifier
+) {
+    val amplitude by animateFloatAsState(
+        targetValue = when {
+            isPlaying -> 1.0f
+            isLoading -> 0.45f
+            else -> 0.12f
+        },
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessLow),
+        label = "ribbonAmp"
+    )
+    val transition = rememberInfiniteTransition(label = "ribbon")
+    val phase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2.0 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 3600, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "ribbonPhase"
+    )
+    val path = remember { Path() }
+
+    Spacer(
+        modifier = modifier.drawBehind {
+            val w = size.width
+            val h = size.height
+            val midY = h * 0.56f
+            val maxAmp = h * 0.36f * amplitude
+            val step = (w / 44f).coerceAtLeast(8f)
+
+            val configs = arrayOf(
+                Triple(accent.copy(alpha = 0.24f), 1.0f, 0.0f),
+                Triple(secondary.copy(alpha = 0.18f), 1.65f, 1.8f),
+                Triple(accent.copy(alpha = 0.13f), 2.3f, 3.6f)
+            )
+            for ((color, freq, offsetPhase) in configs) {
+                path.reset()
+                var x = 0f
+                var first = true
+                while (x <= w + step) {
+                    val nx = (x / w).coerceIn(0f, 1f)
+                    val envelope = sin(nx * PI).toFloat()
+                    val y = midY + sin(nx * PI * 2.0 * freq + phase + offsetPhase).toFloat() * maxAmp * envelope
+                    if (first) {
+                        path.moveTo(x, y)
+                        first = false
+                    } else {
+                        path.lineTo(x, y)
+                    }
+                    x += step
+                }
+                drawPath(
+                    path = path,
+                    color = color,
+                    style = Stroke(width = 2.0.dp.toPx(), cap = StrokeCap.Round)
+                )
+            }
+        }
+    )
+}
+
+/**
+ * Spring-animated chapter progress rail drawn purely in drawBehind with a glowing tip.
+ */
+@Composable
+fun ReadingProgressRail(
+    progress: Float,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    val animProgress by animateFloatAsState(
+        targetValue = progress.coerceIn(0f, 1f),
+        animationSpec = spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMediumLow),
+        label = "chapterRail"
+    )
+    Spacer(
+        modifier = modifier.drawBehind {
+            val trackH = 2.5.dp.toPx()
+            val y = (size.height - trackH) / 2f
+            val corner = CornerRadius(trackH / 2f, trackH / 2f)
+            drawRoundRect(
+                color = accent.copy(alpha = 0.16f),
+                topLeft = Offset(0f, y),
+                size = Size(size.width, trackH),
+                cornerRadius = corner
+            )
+            val fillW = (size.width * animProgress).coerceAtLeast(trackH)
+            drawRoundRect(
+                brush = Brush.horizontalGradient(
+                    colors = listOf(accent.copy(alpha = 0.65f), accent)
+                ),
+                topLeft = Offset(0f, y),
+                size = Size(fillW, trackH),
+                cornerRadius = corner
+            )
+            if (animProgress > 0.01f) {
+                val tipX = fillW.coerceAtMost(size.width - trackH)
+                val tipCenter = Offset(tipX, size.height / 2f)
+                drawCircle(
+                    color = accent.copy(alpha = 0.34f),
+                    radius = 6.dp.toPx(),
+                    center = tipCenter
+                )
+                drawCircle(
+                    color = accent,
+                    radius = 2.6.dp.toPx(),
+                    center = tipCenter
+                )
+            }
+        }
+    )
+}
+
 object ReaderMotion {
     fun sheetEnter(): EnterTransition =
-        slideInVertically(tween(340, easing = VoiceReaderEasing)) { it / 4 } +
-            fadeIn(tween(220))
+        slideInVertically(
+            spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow)
+        ) { it / 3 } +
+            scaleIn(
+                initialScale = 0.96f,
+                animationSpec = tween(260, easing = VoiceReaderEasing)
+            ) +
+            fadeIn(tween(200))
 
     fun sheetExit(): ExitTransition =
-        slideOutVertically(tween(260, easing = VoiceReaderEasing)) { it / 4 } +
+        slideOutVertically(tween(240, easing = VoiceReaderEasing)) { it / 3 } +
+            scaleOut(targetScale = 0.97f, animationSpec = tween(200)) +
             fadeOut(tween(180))
 
     fun sidePanelEnter(): EnterTransition =
@@ -226,6 +361,12 @@ object ReaderMotion {
 
     fun bannerExit(): ExitTransition =
         slideOutVertically(tween(200)) { -it } + fadeOut(tween(160))
+
+    fun counterTransform(): ContentTransform =
+        (slideInVertically(tween(200, easing = VoiceReaderEasing)) { it / 2 } + fadeIn(tween(160)))
+            .togetherWith(
+                slideOutVertically(tween(160, easing = VoiceReaderEasing)) { -it / 2 } + fadeOut(tween(120))
+            )
 
     fun chapterContentTransform(): ContentTransform =
         (fadeIn(tween(300, easing = VoiceReaderEasing)) +

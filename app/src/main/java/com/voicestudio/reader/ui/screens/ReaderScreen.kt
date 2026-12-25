@@ -3,9 +3,19 @@ package com.voicestudio.reader.ui.screens
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -65,7 +75,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -84,6 +96,7 @@ import com.voicestudio.reader.ui.ReaderViewModel
 import com.voicestudio.reader.ui.components.AudioDock
 import com.voicestudio.reader.ui.components.MidnightAmbientGlow
 import com.voicestudio.reader.ui.components.ReaderMotion
+import com.voicestudio.reader.ui.components.ReadingProgressRail
 import com.voicestudio.reader.ui.components.VoiceReaderEasing
 import com.voicestudio.reader.ui.components.pressBounce
 import com.voicestudio.reader.ui.estimateRemainingMinutes
@@ -341,6 +354,8 @@ fun ReaderScreen(
                     TopGlassBar(
                         bookTitle = state.book?.title ?: "VoiceReader",
                         chapterTitle = state.activeChapter?.title ?: "Hazır",
+                        chapterProgress = (state.activeParagraphIndex + 1).toFloat() /
+                            (state.activeChapter?.paragraphs?.size ?: 1).coerceAtLeast(1).toFloat(),
                         engineMode = settings.ttsEngineMode,
                         engineAccent = engineAccent,
                         showChaptersButton = !isFoldableExpanded,
@@ -646,6 +661,7 @@ fun ReaderScreen(
 private fun TopGlassBar(
     bookTitle: String,
     chapterTitle: String,
+    chapterProgress: Float,
     engineMode: TtsEngineMode,
     engineAccent: Color,
     showChaptersButton: Boolean,
@@ -657,6 +673,7 @@ private fun TopGlassBar(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalReaderPalette.current
+    val haptic = LocalHapticFeedback.current
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
@@ -664,6 +681,7 @@ private fun TopGlassBar(
         border = BorderStroke(1.dp, palette.borderStrong),
         shadowElevation = if (palette.isDark) 14.dp else 6.dp
     ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -716,7 +734,10 @@ private fun TopGlassBar(
                         .clip(RoundedCornerShape(12.dp))
                         .background(engineAccent.copy(alpha = 0.16f))
                         .border(1.dp, engineAccent.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
-                        .clickable(badgeI, null, onClick = onToggleEngine)
+                        .clickable(badgeI, null) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onToggleEngine()
+                        }
                         .padding(horizontal = 8.dp, vertical = 6.dp)
                 ) {
                     Icon(
@@ -740,6 +761,15 @@ private fun TopGlassBar(
                 Spacer(Modifier.width(4.dp))
                 TopIconBtn(Icons.Rounded.Tune, "Ses ayarları", onOpenSettings)
             }
+        }
+        ReadingProgressRail(
+            progress = chapterProgress,
+            accent = engineAccent,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(6.dp)
+                .padding(horizontal = 14.dp)
+        )
         }
     }
 }
@@ -832,6 +862,19 @@ private fun ParagraphItem(
         isPlaying -> 0.56f
         else -> 0.94f
     }
+    val targetScale by animateFloatAsState(
+        targetValue = if (isActive) 1.008f else 1f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
+        label = "pScale"
+    )
+    val spineGlowTransition = rememberInfiniteTransition(label = "spinePulse")
+    val spineGlowAlpha by spineGlowTransition.animateFloat(
+        initialValue = 0.18f,
+        targetValue = 0.45f,
+        animationSpec = infiniteRepeatable(tween(1300, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "spineGlowAlpha"
+    )
+    val haptic = LocalHapticFeedback.current
     val iSource = remember { MutableInteractionSource() }
 
     val annotatedText = remember(
@@ -882,12 +925,24 @@ private fun ParagraphItem(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .graphicsLayer { alpha = targetAlpha }
+            .graphicsLayer {
+                alpha = targetAlpha
+                scaleX = targetScale
+                scaleY = targetScale
+            }
             .pressBounce(iSource, 0.985f)
             .clip(RoundedCornerShape(14.dp))
             .background(bgColor)
             .drawBehind {
                 if (spineColor.alpha > 0.01f) {
+                    if (isActive && isPlaying) {
+                        drawRoundRect(
+                            color = accent.copy(alpha = spineGlowAlpha),
+                            topLeft = Offset(-2.dp.toPx(), 0f),
+                            size = Size(8.dp.toPx(), size.height),
+                            cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                        )
+                    }
                     drawRoundRect(
                         color = spineColor,
                         topLeft = Offset.Zero,
@@ -900,7 +955,10 @@ private fun ParagraphItem(
                 interactionSource = iSource,
                 indication = null,
                 onClick = onClick,
-                onLongClick = onLongClick
+                onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onLongClick()
+                }
             )
             .padding(start = 14.dp, end = 12.dp, top = 10.dp, bottom = 10.dp)
     ) {
@@ -911,7 +969,11 @@ private fun ParagraphItem(
         }
         val safeLineMult = lineHeightMultiplier.coerceIn(1.30f, 2.00f)
 
-        if (isBookmarked) {
+        AnimatedVisibility(
+            visible = isBookmarked,
+            enter = scaleIn(spring(dampingRatio = 0.52f, stiffness = Spring.StiffnessMediumLow)) + fadeIn(tween(180)),
+            exit = scaleOut(tween(140)) + fadeOut(tween(140))
+        ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(bottom = 4.dp)

@@ -19,6 +19,7 @@ import java.util.concurrent.TimeUnit
 class GeminiTranslator(context: Context) {
 
     private val cacheRoot = File(context.filesDir, "translations").apply { mkdirs() }
+    private val recapRoot = File(context.filesDir, "recaps").apply { mkdirs() }
     private val client = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
@@ -98,6 +99,87 @@ class GeminiTranslator(context: Context) {
                 translated
             }
         }
+    }
+
+    fun getCachedRecap(bookId: String, chapterIndex: Int): String? {
+        val file = recapFile(bookId, chapterIndex)
+        return if (file.exists() && file.length() > 0) {
+            runCatching { file.readText(Charsets.UTF_8) }.getOrNull()
+        } else null
+    }
+
+    suspend fun summarizeRecap(
+        apiKey: String,
+        bookId: String,
+        bookTitle: String,
+        chapterIndex: Int,
+        chapterTitle: String,
+        recentText: String,
+        forceRefresh: Boolean = false
+    ): Result<String> = withContext(Dispatchers.IO) {
+        if (!forceRefresh) {
+            val cached = getCachedRecap(bookId, chapterIndex)
+            if (!cached.isNullOrBlank()) return@withContext Result.success(cached)
+        }
+
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty()) {
+            return@withContext Result.failure(
+                IllegalStateException("Özet oluşturmak için Ayarlar'dan Gemini API anahtarı girin.")
+            )
+        }
+        val clipped = recentText.trim().take(7_000)
+        if (clipped.length < 40) {
+            return@withContext Result.failure(
+                IllegalStateException("Özetlenecek yeterli metin bulunamadı.")
+            )
+        }
+
+        val prompt = buildString {
+            appendLine("Sen yardımcı bir Türkçe sesli kitap asistanısın.")
+            appendLine("Kitap: $bookTitle | Bölüm ${chapterIndex + 1}: $chapterTitle")
+            appendLine("Görevin: Okuyucunun kaldığı yere kadar olan aşağıdaki metni, spoiler vermeden ve sadece 3 kısa Türkçe madde (• işaretiyle) halinde özetle. Giriş veya kapanış cümlesi yazma.")
+            appendLine()
+            appendLine("[METİN]:")
+            appendLine(clipped)
+        }
+
+        val payload = JSONObject()
+            .put("model", "gemini-helium")
+            .put("store", false)
+            .put("input", prompt)
+            .put(
+                "generation_config",
+                JSONObject().put("thinking_level", "minimal")
+            )
+            .toString()
+
+        val request = Request.Builder()
+            .url(INTERACTIONS_URL)
+            .header("x-goog-api-key", cleanKey)
+            .header("Content-Type", "application/json")
+            .post(payload.toRequestBody(jsonMediaType))
+            .build()
+
+        runCatching {
+            client.newCall(request).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("Özet hatası (HTTP ${resp.code})")
+                }
+                val summary = extractText(body).trim()
+                if (summary.isEmpty()) {
+                    throw IllegalStateException("Boş özet yanıtı alındı.")
+                }
+                recapFile(bookId, chapterIndex).writeText(summary, Charsets.UTF_8)
+                summary
+            }
+        }
+    }
+
+    private fun recapFile(bookId: String, chapterIndex: Int): File {
+        val safeBook = bookId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+        return File(recapRoot, "${safeBook}_ch${chapterIndex}.txt")
     }
 
     private fun extractText(body: String): String {

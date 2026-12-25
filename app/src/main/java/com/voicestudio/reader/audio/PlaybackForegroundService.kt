@@ -10,8 +10,12 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.support.v4.media.MediaMetadataCompat
+import android.support.v4.media.session.MediaSessionCompat
+import android.support.v4.media.session.PlaybackStateCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import androidx.media.session.MediaButtonReceiver
 import com.voicestudio.reader.MainActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -46,11 +50,45 @@ object PlaybackServiceBridge {
 class PlaybackForegroundService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private lateinit var mediaSession: MediaSessionCompat
 
     override fun onCreate() {
         super.onCreate()
         createChannel()
-        val initial = buildNotification(PlaybackServiceBridge.state.value)
+
+        mediaSession = MediaSessionCompat(this, "VoiceReaderMediaSession").apply {
+            setCallback(object : MediaSessionCompat.Callback() {
+                override fun onPlay() {
+                    if (!PlaybackServiceBridge.state.value.isPlaying) {
+                        PlaybackServiceBridge.onTogglePlayPause?.invoke()
+                    }
+                }
+
+                override fun onPause() {
+                    if (PlaybackServiceBridge.state.value.isPlaying) {
+                        PlaybackServiceBridge.onTogglePlayPause?.invoke()
+                    }
+                }
+
+                override fun onSkipToNext() {
+                    PlaybackServiceBridge.onNext?.invoke()
+                }
+
+                override fun onSkipToPrevious() {
+                    PlaybackServiceBridge.onPrevious?.invoke()
+                }
+
+                override fun onStop() {
+                    PlaybackServiceBridge.onStop?.invoke()
+                    stopSelf()
+                }
+            })
+            isActive = true
+        }
+
+        val initialState = PlaybackServiceBridge.state.value
+        updateMediaSession(initialState)
+        val initial = buildNotification(initialState)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
                 NOTIFICATION_ID,
@@ -63,6 +101,7 @@ class PlaybackForegroundService : Service() {
 
         scope.launch {
             PlaybackServiceBridge.state.collect { state ->
+                updateMediaSession(state)
                 val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                 nm.notify(NOTIFICATION_ID, buildNotification(state))
             }
@@ -70,6 +109,10 @@ class PlaybackForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == Intent.ACTION_MEDIA_BUTTON) {
+            MediaButtonReceiver.handleIntent(mediaSession, intent)
+            return START_NOT_STICKY
+        }
         when (intent?.action) {
             ACTION_TOGGLE -> PlaybackServiceBridge.onTogglePlayPause?.invoke()
             ACTION_PREV -> PlaybackServiceBridge.onPrevious?.invoke()
@@ -83,8 +126,39 @@ class PlaybackForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        runCatching {
+            mediaSession.isActive = false
+            mediaSession.release()
+        }
         scope.cancel()
         super.onDestroy()
+    }
+
+    private fun updateMediaSession(state: PlaybackNotificationState) {
+        val playbackState = if (state.isPlaying) {
+            PlaybackStateCompat.STATE_PLAYING
+        } else {
+            PlaybackStateCompat.STATE_PAUSED
+        }
+        val actions = PlaybackStateCompat.ACTION_PLAY or
+            PlaybackStateCompat.ACTION_PAUSE or
+            PlaybackStateCompat.ACTION_PLAY_PAUSE or
+            PlaybackStateCompat.ACTION_SKIP_TO_NEXT or
+            PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS or
+            PlaybackStateCompat.ACTION_STOP
+        mediaSession.setPlaybackState(
+            PlaybackStateCompat.Builder()
+                .setActions(actions)
+                .setState(playbackState, PlaybackStateCompat.PLAYBACK_POSITION_UNKNOWN, 1.0f)
+                .build()
+        )
+        mediaSession.setMetadata(
+            MediaMetadataCompat.Builder()
+                .putString(MediaMetadataCompat.METADATA_KEY_TITLE, state.title)
+                .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, state.subtitle)
+                .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, state.engineBadge)
+                .build()
+        )
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -121,6 +195,7 @@ class PlaybackForegroundService : Service() {
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Kapat", stopIntent)
             .setStyle(
                 androidx.media.app.NotificationCompat.MediaStyle()
+                    .setMediaSession(mediaSession.sessionToken)
                     .setShowActionsInCompactView(0, 1, 2)
             )
             .build()

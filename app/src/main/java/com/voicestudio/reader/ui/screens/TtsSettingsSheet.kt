@@ -112,6 +112,9 @@ fun TtsSettingsSheet(
     onSetThemeMode: (ReaderThemeMode) -> Unit,
     onToggleAutoScroll: (Boolean) -> Unit,
     onToggleBilingual: (Boolean) -> Unit,
+    onToggleAutoYerelSesLang: (Boolean) -> Unit,
+    onToggleSentenceFocus: (Boolean) -> Unit,
+    onToggleFocusMode: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -331,6 +334,14 @@ fun TtsSettingsSheet(
                                 valueRange = 0.6f..1.5f,
                                 accent = palette.accent,
                                 onValueChange = onUpdateDevicePitch
+                            )
+
+                            ToggleSettingRow(
+                                title = "Otomatik TR ↔ EN Dil Geçişi (YerelSes)",
+                                subtitle = "Metnin diline göre YerelSes M1 (TR) / F1 (EN) seçer",
+                                checked = settings.autoSwitchYerelSesLanguage,
+                                accent = palette.success,
+                                onCheckedChange = onToggleAutoYerelSesLang
                             )
                         }
                     } else {
@@ -752,6 +763,22 @@ fun TtsSettingsSheet(
                         checked = settings.showBilingualText,
                         accent = palette.accent,
                         onCheckedChange = onToggleBilingual
+                    )
+
+                    ToggleSettingRow(
+                        title = "Aktif Cümle Vurgusu",
+                        subtitle = "Okunan cümleyi yumuşak bir arka planla öne çıkarır",
+                        checked = settings.sentenceFocusHighlight,
+                        accent = palette.accent,
+                        onCheckedChange = onToggleSentenceFocus
+                    )
+
+                    ToggleSettingRow(
+                        title = "Odak Modu (Tam Ekran Okuma)",
+                        subtitle = "Üst ve alt çubukları gizleyerek metne odaklanır",
+                        checked = state.focusReadingMode,
+                        accent = palette.accentSecondary,
+                        onCheckedChange = { onToggleFocusMode() }
                     )
 
                     Spacer(Modifier.height(10.dp))

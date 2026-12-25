@@ -225,11 +225,19 @@ class UnifiedAudioController(
                 _activeSource.value = AudioSource.DEVICE_TTS
                 _isLoadingAudio.value = false
                 playJob = scope.launch {
+                    val effectiveEngine = settings.deviceTtsEnginePackage
+                    val voiceName = if (
+                        effectiveEngine == YERELSES_PACKAGE && settings.autoSwitchYerelSesLanguage
+                    ) {
+                        detectYerelSesVoice(spokenText, settings.liveTranslateToTurkish)
+                    } else {
+                        settings.deviceTtsVoiceName
+                    }
                     devicePlayer.play(
                         text = spokenText,
                         isHeading = paragraph.isHeading,
-                        enginePackage = settings.deviceTtsEnginePackage,
-                        voiceName = settings.deviceTtsVoiceName,
+                        enginePackage = effectiveEngine,
+                        voiceName = voiceName,
                         speed = settings.playbackSpeed,
                         pitch = settings.deviceTtsPitch,
                         expressiveMode = settings.expressiveMode
@@ -437,14 +445,19 @@ class UnifiedAudioController(
             PlaybackForegroundService.start(context)
 
             onFallbackTriggered("$shortReason → $fallbackLabel ile devam ediliyor")
+            val fallbackVoiceName = when {
+                fallbackPackage == YERELSES_PACKAGE && req.settings.autoSwitchYerelSesLanguage ->
+                    detectYerelSesVoice(req.spokenText, req.settings.liveTranslateToTurkish)
+                fallbackPackage == req.settings.deviceTtsEnginePackage ->
+                    req.settings.deviceTtsVoiceName
+                else -> ""
+            }
             devicePlayer.setVolume(currentVolume)
             devicePlayer.play(
                 text = req.spokenText,
                 isHeading = paragraph.isHeading,
                 enginePackage = fallbackPackage,
-                voiceName = if (fallbackPackage == req.settings.deviceTtsEnginePackage) {
-                    req.settings.deviceTtsVoiceName
-                } else "",
+                voiceName = fallbackVoiceName,
                 speed = req.settings.playbackSpeed,
                 pitch = req.settings.deviceTtsPitch,
                 expressiveMode = req.settings.expressiveMode
@@ -695,10 +708,28 @@ class UnifiedAudioController(
         val settings: ReaderSettings
     )
 
+    private fun detectYerelSesVoice(text: String, liveTranslateToTurkish: Boolean): String {
+        if (liveTranslateToTurkish) return YERELSES_TR_VOICE
+        if (text.any { it in TURKISH_SPECIAL_CHARS }) return YERELSES_TR_VOICE
+        val words = text.lowercase().split(Regex("[^a-zçğıöşü]+"))
+        var trHits = 0
+        for (w in words) {
+            if (w in TURKISH_COMMON_WORDS) {
+                trHits++
+                if (trHits >= 2) return YERELSES_TR_VOICE
+            }
+        }
+        return YERELSES_EN_VOICE
+    }
+
     companion object {
         const val MAX_BATCH_CHARS = 3_200
         const val MAX_BATCH_PARAGRAPHS = 15
         const val YERELSES_PACKAGE = "com.antigravity.yerelses"
+        private const val YERELSES_TR_VOICE = "yerelses-tr-m1"
+        private const val YERELSES_EN_VOICE = "yerelses-en-f1"
+        private val TURKISH_SPECIAL_CHARS = setOf('ç', 'ğ', 'ı', 'ö', 'ş', 'ü', 'Ç', 'Ğ', 'İ', 'Ö', 'Ş', 'Ü')
+        private val TURKISH_COMMON_WORDS = setOf("ve", "bir", "bu", "için", "ile", "ama", "olan", "olarak", "değil")
     }
 
     private fun composeGeminiStyle(settings: ReaderSettings, plan: ExpressivePlan): String {

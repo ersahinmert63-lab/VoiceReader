@@ -1,6 +1,7 @@
 package com.voicestudio.reader
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -67,6 +68,12 @@ class MainActivity : ComponentActivity() {
                 if (uri != null) vm.importBookFile(uri)
             }
 
+            val markdownExporter = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.CreateDocument("text/markdown")
+            ) { uri ->
+                if (uri != null) vm.exportBookmarksToUri(uri)
+            }
+
             VoiceReaderTheme(mode = state.settings.themeMode) {
                 ReaderScreen(
                     state = state,
@@ -80,6 +87,25 @@ class MainActivity : ComponentActivity() {
                                 "*/*"
                             )
                         )
+                    },
+                    onExportNotesMarkdown = {
+                        val safeName = (state.book?.title ?: "VoiceReader")
+                            .replace(Regex("[^a-zA-Z0-9çğıöşüÇĞİÖŞÜ_-]"), "_")
+                            .take(28)
+                        markdownExporter.launch("${safeName}_Notlar.md")
+                    },
+                    onShareNotesMarkdown = {
+                        val md = vm.buildBookmarksMarkdown()
+                        if (md.isNotBlank()) {
+                            val share = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_SUBJECT, "VoiceReader Yer İmleri & Notlar")
+                                putExtra(Intent.EXTRA_TEXT, md)
+                            }
+                            runCatching {
+                                startActivity(Intent.createChooser(share, "Notları Paylaş"))
+                            }
+                        }
                     }
                 )
             }

@@ -8,9 +8,11 @@ import com.voicestudio.reader.model.PresetGeminiStyles
 import com.voicestudio.reader.model.ReaderFontFamily
 import com.voicestudio.reader.model.ReaderSettings
 import com.voicestudio.reader.model.ReaderThemeMode
+import com.voicestudio.reader.model.ReadingStats
 import com.voicestudio.reader.model.TtsEngineMode
 import org.json.JSONArray
 import org.json.JSONObject
+import java.time.LocalDate
 
 class SettingsStore(context: Context) {
     private val prefs: SharedPreferences =
@@ -65,6 +67,8 @@ class SettingsStore(context: Context) {
             geminiStreaming = prefs.getBoolean(KEY_GEMINI_STREAMING, true),
             geminiBatchMode = prefs.getBoolean(KEY_GEMINI_BATCH_MODE, true),
             autoFallbackToDeviceTts = prefs.getBoolean(KEY_AUTO_FALLBACK, true),
+            autoSwitchYerelSesLanguage = prefs.getBoolean(KEY_AUTO_YERELSES_LANG, true),
+            sentenceFocusHighlight = prefs.getBoolean(KEY_SENTENCE_FOCUS, true),
             prefetchCount = prefs.getInt(KEY_PREFETCH_COUNT, 0).coerceIn(0, 3),
             playbackSpeed = prefs.getFloat(KEY_PLAYBACK_SPEED, 1.0f).coerceIn(0.6f, 2.2f),
             fontSizeSp = prefs.getFloat(KEY_FONT_SIZE_SP, 17.5f).coerceIn(13f, 26f),
@@ -95,6 +99,8 @@ class SettingsStore(context: Context) {
             .putBoolean(KEY_GEMINI_STREAMING, settings.geminiStreaming)
             .putBoolean(KEY_GEMINI_BATCH_MODE, settings.geminiBatchMode)
             .putBoolean(KEY_AUTO_FALLBACK, settings.autoFallbackToDeviceTts)
+            .putBoolean(KEY_AUTO_YERELSES_LANG, settings.autoSwitchYerelSesLanguage)
+            .putBoolean(KEY_SENTENCE_FOCUS, settings.sentenceFocusHighlight)
             .putInt(KEY_PREFETCH_COUNT, settings.prefetchCount)
             .putFloat(KEY_PLAYBACK_SPEED, settings.playbackSpeed)
             .putFloat(KEY_FONT_SIZE_SP, settings.fontSizeSp)
@@ -145,7 +151,8 @@ class SettingsStore(context: Context) {
                             chapterTitle = obj.optString("chapterTitle"),
                             paragraphIndex = obj.optInt("paragraphIndex", 0),
                             excerpt = obj.optString("excerpt"),
-                            createdAtMs = obj.optLong("createdAtMs", 0L)
+                            createdAtMs = obj.optLong("createdAtMs", 0L),
+                            note = obj.optString("note", "")
                         )
                     )
                 }
@@ -165,10 +172,47 @@ class SettingsStore(context: Context) {
                     put("paragraphIndex", b.paragraphIndex)
                     put("excerpt", b.excerpt)
                     put("createdAtMs", b.createdAtMs)
+                    put("note", b.note)
                 }
             )
         }
         prefs.edit().putString(KEY_BOOKMARKS_JSON, arr.toString()).apply()
+    }
+
+    fun loadReadingStats(): ReadingStats {
+        val today = LocalDate.now()
+        val yesterdayStr = today.minusDays(1).toString()
+        val todayStr = today.toString()
+
+        val lastDate = prefs.getString(KEY_STATS_LAST_DATE, "").orEmpty()
+        val rawTodaySec = prefs.getInt(KEY_STATS_TODAY_SEC, 0).coerceAtLeast(0)
+        val totalSec = prefs.getInt(KEY_STATS_TOTAL_SEC, 0).coerceAtLeast(0)
+        val goalMin = prefs.getInt(KEY_STATS_DAILY_GOAL_MIN, 20).coerceIn(5, 180)
+        val rawStreak = prefs.getInt(KEY_STATS_STREAK_DAYS, 0).coerceAtLeast(0)
+
+        val todaySec = if (lastDate == todayStr) rawTodaySec else 0
+        val streak = when {
+            lastDate == todayStr || lastDate == yesterdayStr -> rawStreak
+            else -> 0
+        }
+
+        return ReadingStats(
+            todayListeningSec = todaySec,
+            totalListeningSec = totalSec,
+            dailyGoalMinutes = goalMin,
+            streakDays = streak,
+            lastActiveDate = lastDate
+        )
+    }
+
+    fun saveReadingStats(stats: ReadingStats) {
+        prefs.edit()
+            .putInt(KEY_STATS_TODAY_SEC, stats.todayListeningSec.coerceAtLeast(0))
+            .putInt(KEY_STATS_TOTAL_SEC, stats.totalListeningSec.coerceAtLeast(0))
+            .putInt(KEY_STATS_DAILY_GOAL_MIN, stats.dailyGoalMinutes.coerceIn(5, 180))
+            .putInt(KEY_STATS_STREAK_DAYS, stats.streakDays.coerceAtLeast(0))
+            .putString(KEY_STATS_LAST_DATE, stats.lastActiveDate)
+            .apply()
     }
 
     companion object {
@@ -206,5 +250,14 @@ class SettingsStore(context: Context) {
         private const val KEY_LINE_HEIGHT = "vr_line_height"
         private const val KEY_AUTO_FALLBACK = "vr_auto_fallback"
         private const val KEY_BOOKMARKS_JSON = "vr_bookmarks_json"
+
+        // New v2.3.0 keys
+        private const val KEY_AUTO_YERELSES_LANG = "vr_auto_yerelses_lang"
+        private const val KEY_SENTENCE_FOCUS = "vr_sentence_focus"
+        private const val KEY_STATS_TODAY_SEC = "vr_stats_today_sec"
+        private const val KEY_STATS_TOTAL_SEC = "vr_stats_total_sec"
+        private const val KEY_STATS_DAILY_GOAL_MIN = "vr_stats_daily_goal_min"
+        private const val KEY_STATS_STREAK_DAYS = "vr_stats_streak_days"
+        private const val KEY_STATS_LAST_DATE = "vr_stats_last_date"
     }
 }

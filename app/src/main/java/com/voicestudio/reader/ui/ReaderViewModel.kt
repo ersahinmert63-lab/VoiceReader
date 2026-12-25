@@ -23,11 +23,16 @@ import com.voicestudio.reader.model.LibraryBookSummary
 import com.voicestudio.reader.model.ReaderFontFamily
 import com.voicestudio.reader.model.ReaderSettings
 import com.voicestudio.reader.model.ReaderThemeMode
+import com.voicestudio.reader.model.ReadingStats
 import com.voicestudio.reader.model.SearchResultItem
 import com.voicestudio.reader.model.SleepTimerMode
 import com.voicestudio.reader.model.TtsEngineMode
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
+import java.time.LocalDate
 import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -68,7 +73,12 @@ data class ReaderUiState(
     val bookmarks: List<Bookmark> = emptyList(),
     val bookProgressMap: Map<String, Float> = emptyMap(),
     val sleepTimerMode: SleepTimerMode = SleepTimerMode.OFF,
-    val sleepTimerRemainingSec: Int? = null
+    val sleepTimerRemainingSec: Int? = null,
+    val readingStats: ReadingStats = ReadingStats(),
+    val recapText: String? = null,
+    val isLoadingRecap: Boolean = false,
+    val recapError: String? = null,
+    val focusReadingMode: Boolean = false
 ) {
     val activeChapter: Chapter?
         get() = book?.chapters?.getOrNull(chapterIndex)
@@ -91,6 +101,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     )
 
     private var sleepTimerJob: Job? = null
+    private var listeningTickerJob: Job? = null
 
     private val _uiState = MutableStateFlow(ReaderUiState(settings = settingsStore.load()))
     val uiState: StateFlow<ReaderUiState> = _uiState.asStateFlow()
@@ -107,7 +118,10 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun observeAudioFlows() {
         viewModelScope.launch {
-            audioController.isPlaying.collect { v -> _uiState.update { it.copy(isPlaying = v) } }
+            audioController.isPlaying.collect { playing ->
+                _uiState.update { it.copy(isPlaying = playing) }
+                if (playing) startListeningTicker() else stopListeningTicker()
+            }
         }
         viewModelScope.launch {
             audioController.isLoadingAudio.collect { v -> _uiState.update { it.copy(isLoadingAudio = v) } }
@@ -157,6 +171,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val library = bookRepository.listLibrary()
             val bookmarks = settingsStore.loadBookmarks()
+            val stats = settingsStore.loadReadingStats()
             val settings = _uiState.value.settings
             val book = bookRepository.loadBookById(settings.activeBookId)
                 .getOrElse { bookRepository.loadBundledBook() }
@@ -165,12 +180,16 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
             val chapter = book.chapters.getOrNull(safeCh)
             val safeP = savedP.coerceIn(0, ((chapter?.paragraphs?.size ?: 1) - 1).coerceAtLeast(0))
             val progressMap = computeBookProgressMap(library, book.id, safeCh)
+            val cachedRecap = geminiTranslator.getCachedRecap(book.id, safeCh)
 
             _uiState.update {
                 it.copy(
                     book = book,
                     library = library,
                     bookmarks = bookmarks,
+                    readingStats = stats,
+                    recapText = cachedRecap,
+                    recapError = null,
                     bookProgressMap = progressMap,
                     chapterIndex = safeCh,
                     activeParagraphIndex = safeP
@@ -242,6 +261,191 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setAutoFallbackToDeviceTts(enabled: Boolean) = updateSettings {
         it.copy(autoFallbackToDeviceTts = enabled)
+    }
+
+    fun setAutoSwitchYerelSesLanguage(enabled: Boolean) = updateSettings {
+        it.copy(autoSwitchYerelSesLanguage = enabled)
+    }
+
+    fun setSentenceFocusHighlight(enabled: Boolean) = updateSettings {
+        it.copy(sentenceFocusHighlight = enabled)
+    }
+
+    fun toggleFocusReadingMode() {
+        _uiState.update { it.copy(focusReadingMode = !it.focusReadingMode) }
+    }
+
+    fun setDailyGoalMinutes(minutes: Int) {
+        val safe = minutes.coerceIn(5, 180)
+        val updated = _uiState.value.readingStats.copy(dailyGoalMinutes = safe)
+        settingsStore.saveReadingStats(updated)
+        _uiState.update { it.copy(readingStats = updated) }
+        showStatus("Günlük hedef: $safe dk")
+    }
+
+    fun updateBookmarkNote(bookmarkId: String, note: String) {
+        val trimmed = note.trim()
+        val updated = _uiState.value.bookmarks.map { bm ->
+            if (bm.id == bookmarkId) bm.copy(note = trimmed) else bm
+        }
+        settingsStore.saveBookmarks(updated)
+        _uiState.update { it.copy(bookmarks = updated) }
+        showStatus(if (trimmed.isEmpty()) "Not temizlendi" else "Not kaydedildi")
+    }
+
+    fun buildBookmarksMarkdown(): String {
+        val state = _uiState.value
+        val activeBook = state.book
+        val target = state.bookmarks
+        if (target.isEmpty()) return ""
+        val sb = StringBuilder()
+        sb.appendLine("# VoiceReader Yer İmleri & Notlar")
+        if (activeBook != null) {
+            sb.appendLine()
+            sb.appendLine("**Aktif Kitap:** ${activeBook.title} — ${activeBook.author}")
+        }
+        sb.appendLine()
+        val grouped = target.groupBy { it.bookId }
+        for ((bookId, list) in grouped) {
+            val title = state.library.firstOrNull { it.id == bookId }?.title ?: bookId
+            sb.appendLine("## $title")
+            sb.appendLine()
+            list.sortedWith(compareBy({ it.chapterIndex }, { it.paragraphIndex })).forEach { bm ->
+                sb.appendLine("### Bölüm ${bm.chapterIndex + 1}: ${bm.chapterTitle} (P${bm.paragraphIndex + 1})")
+                sb.appendLine("> ${bm.excerpt}")
+                if (bm.note.isNotBlank()) {
+                    sb.appendLine()
+                    sb.appendLine("**Not:** ${bm.note}")
+                }
+                sb.appendLine()
+            }
+        }
+        return sb.toString().trim()
+    }
+
+    fun exportBookmarksToUri(uri: Uri) {
+        val md = buildBookmarksMarkdown()
+        if (md.isBlank()) {
+            showError("Dışa aktarılacak yer imi yok.")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                getApplication<Application>().contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(md.toByteArray(Charsets.UTF_8))
+                } ?: throw IllegalStateException("Dosya açılamadı.")
+            }.onSuccess {
+                withContext(Dispatchers.Main.immediate) {
+                    showStatus("Notlar Markdown olarak kaydedildi")
+                }
+            }.onFailure { ex ->
+                withContext(Dispatchers.Main.immediate) {
+                    showError("Dışa aktarma hatası: ${ex.localizedMessage ?: "Bilinmiyor"}")
+                }
+            }
+        }
+    }
+
+    fun requestRecap(forceRefresh: Boolean = false) {
+        val state = _uiState.value
+        val book = state.book ?: return
+        val chapter = state.activeChapter ?: return
+        val apiKey = state.settings.geminiApiKey.trim()
+        if (apiKey.isEmpty()) {
+            _uiState.update {
+                it.copy(recapError = "Özet için Ayarlar'dan Gemini API anahtarı girin.")
+            }
+            return
+        }
+
+        val collected = StringBuilder()
+        // Include up to active paragraph in current chapter, plus end of previous chapter if early
+        val currentSlice = chapter.paragraphs
+            .take((state.activeParagraphIndex + 1).coerceAtLeast(1))
+            .filter { !it.isBreak && it.text.isNotBlank() }
+            .joinToString("\n\n") { it.text }
+        if (currentSlice.length < 1500 && state.chapterIndex > 0) {
+            val prev = book.chapters.getOrNull(state.chapterIndex - 1)
+            val prevTail = prev?.paragraphs
+                ?.filter { !it.isBreak && it.text.isNotBlank() }
+                ?.takeLast(12)
+                ?.joinToString("\n\n") { it.text }
+                .orEmpty()
+            if (prevTail.isNotBlank()) {
+                collected.append(prevTail).append("\n\n")
+            }
+        }
+        collected.append(currentSlice)
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingRecap = true, recapError = null) }
+            val res = geminiTranslator.summarizeRecap(
+                apiKey = apiKey,
+                bookId = book.id,
+                bookTitle = book.title,
+                chapterIndex = state.chapterIndex,
+                chapterTitle = chapter.title,
+                recentText = collected.toString(),
+                forceRefresh = forceRefresh
+            )
+            res.onSuccess { text ->
+                _uiState.update {
+                    it.copy(isLoadingRecap = false, recapText = text, recapError = null)
+                }
+            }.onFailure { ex ->
+                _uiState.update {
+                    it.copy(
+                        isLoadingRecap = false,
+                        recapError = ex.localizedMessage ?: "Özet oluşturulamadı."
+                    )
+                }
+            }
+        }
+    }
+
+    private fun startListeningTicker() {
+        if (listeningTickerJob?.isActive == true) return
+        listeningTickerJob = viewModelScope.launch {
+            var sinceSave = 0
+            while (isActive) {
+                delay(1000L)
+                val today = LocalDate.now()
+                val todayStr = today.toString()
+                val yesterdayStr = today.minusDays(1).toString()
+                _uiState.update { s ->
+                    val st = s.readingStats
+                    val isNewDay = st.lastActiveDate != todayStr
+                    val newTodaySec = if (isNewDay) 1 else st.todayListeningSec + 1
+                    val newStreak = when {
+                        !isNewDay -> st.streakDays.coerceAtLeast(1)
+                        st.lastActiveDate == yesterdayStr -> st.streakDays + 1
+                        else -> 1
+                    }
+                    s.copy(
+                        readingStats = st.copy(
+                            todayListeningSec = newTodaySec,
+                            totalListeningSec = st.totalListeningSec + 1,
+                            streakDays = newStreak,
+                            lastActiveDate = todayStr
+                        )
+                    )
+                }
+                sinceSave++
+                if (sinceSave >= 15) {
+                    sinceSave = 0
+                    settingsStore.saveReadingStats(_uiState.value.readingStats)
+                }
+            }
+        }
+    }
+
+    private fun stopListeningTicker() {
+        val wasActive = listeningTickerJob?.isActive == true
+        listeningTickerJob?.cancel()
+        listeningTickerJob = null
+        if (wasActive) {
+            settingsStore.saveReadingStats(_uiState.value.readingStats)
+        }
     }
 
     fun setSleepTimer(mode: SleepTimerMode) {
@@ -620,6 +824,8 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                 playbackProgress = 0f,
                 playbackPositionMs = 0,
                 playbackDurationMs = 0,
+                recapText = geminiTranslator.getCachedRecap(book.id, safeCh),
+                recapError = null,
                 bookProgressMap = computeBookProgressMap(it.library, book.id, safeCh)
             )
         }
@@ -662,6 +868,8 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                         settings = updatedSettings,
                         chapterIndex = safeCh,
                         activeParagraphIndex = safeP,
+                        recapText = geminiTranslator.getCachedRecap(book.id, safeCh),
+                        recapError = null,
                         bookProgressMap = computeBookProgressMap(it.library, book.id, safeCh)
                     )
                 }
@@ -773,8 +981,27 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     override fun onCleared() {
+        stopListeningTicker()
         sleepTimerJob?.cancel()
         audioController.release()
         super.onCleared()
     }
+}
+
+fun estimateRemainingMinutes(state: ReaderUiState): Pair<Int, Int> {
+    val book = state.book ?: return 0 to 0
+    val chapter = state.activeChapter ?: return 0 to 0
+    val wpm = (150f * state.settings.playbackSpeed).coerceAtLeast(80f)
+    val chRemainingWords = chapter.paragraphs
+        .drop(state.activeParagraphIndex.coerceAtLeast(0))
+        .sumOf { p ->
+            if (p.isBreak || p.text.isBlank()) 0 else p.text.split(Regex("\\s+")).count { it.isNotBlank() }
+        }
+    val laterChaptersWords = book.chapters
+        .drop((state.chapterIndex + 1).coerceAtLeast(0))
+        .sumOf { it.wordCount.coerceAtLeast(0) }
+    val chMin = kotlin.math.ceil(chRemainingWords / wpm).toInt().coerceAtLeast(if (chRemainingWords > 0) 1 else 0)
+    val totalMin = kotlin.math.ceil((chRemainingWords + laterChaptersWords) / wpm).toInt()
+        .coerceAtLeast(if (chRemainingWords + laterChaptersWords > 0) 1 else 0)
+    return chMin to totalMin
 }

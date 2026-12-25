@@ -27,7 +27,16 @@ data class Bookmark(
     val chapterTitle: String,
     val paragraphIndex: Int,
     val excerpt: String,
-    val createdAtMs: Long
+    val createdAtMs: Long,
+    val note: String = ""
+)
+
+data class ReadingStats(
+    val todayListeningSec: Int = 0,
+    val totalListeningSec: Int = 0,
+    val dailyGoalMinutes: Int = 20,
+    val streakDays: Int = 0,
+    val lastActiveDate: String = ""
 )
 
 data class SearchResultItem(
@@ -241,6 +250,8 @@ data class ReaderSettings(
     val geminiStreaming: Boolean = true,
     val geminiBatchMode: Boolean = true,
     val autoFallbackToDeviceTts: Boolean = true,
+    val autoSwitchYerelSesLanguage: Boolean = true,
+    val sentenceFocusHighlight: Boolean = true,
     val prefetchCount: Int = 0,
     val playbackSpeed: Float = 1.0f,
     val fontSizeSp: Float = 17.5f,

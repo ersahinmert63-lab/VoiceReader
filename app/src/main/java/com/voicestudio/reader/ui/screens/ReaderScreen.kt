@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tune
@@ -85,6 +86,7 @@ import com.voicestudio.reader.ui.components.MidnightAmbientGlow
 import com.voicestudio.reader.ui.components.ReaderMotion
 import com.voicestudio.reader.ui.components.VoiceReaderEasing
 import com.voicestudio.reader.ui.components.pressBounce
+import com.voicestudio.reader.ui.estimateRemainingMinutes
 import com.voicestudio.reader.ui.theme.LocalReaderPalette
 
 private enum class ActiveSheet { NONE, LIBRARY, CHAPTERS, SEARCH_BOOKMARKS, SETTINGS }
@@ -96,6 +98,8 @@ fun ReaderScreen(
     state: ReaderUiState,
     viewModel: ReaderViewModel,
     onPickBookFile: () -> Unit,
+    onExportNotesMarkdown: () -> Unit = {},
+    onShareNotesMarkdown: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val palette = LocalReaderPalette.current
@@ -159,7 +163,7 @@ fun ReaderScreen(
 
         // Adaptive layout: side chapters pane on unfolded Oppo Find N5 inner screen
         Row(modifier = Modifier.fillMaxSize()) {
-            if (isFoldableExpanded && state.book != null && state.book.chapters.size > 1) {
+            if (isFoldableExpanded && !state.focusReadingMode && state.book != null && state.book.chapters.size > 1) {
                 Surface(
                     color = palette.surfaceGlass,
                     border = BorderStroke(1.dp, palette.border),
@@ -255,8 +259,8 @@ fun ReaderScreen(
                             contentPadding = PaddingValues(
                                 start = 16.dp,
                                 end = 16.dp,
-                                top = 112.dp,
-                                bottom = 186.dp
+                                top = if (state.focusReadingMode) 48.dp else 112.dp,
+                                bottom = if (state.focusReadingMode) 96.dp else 186.dp
                             ),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
@@ -277,6 +281,10 @@ fun ReaderScreen(
                                     lineHeightMultiplier = settings.lineHeightMultiplier,
                                     accent = engineAccent,
                                     wordRange = if (idx == state.activeParagraphIndex) state.ttsWordRange else null,
+                                    sentenceRanges = if (idx == state.activeParagraphIndex) state.ttsSentenceRanges else emptyList(),
+                                    sentenceIndex = if (idx == state.activeParagraphIndex) state.ttsSentenceIndex else -1,
+                                    sentenceFocusHighlight = settings.sentenceFocusHighlight,
+                                    focusReadingMode = state.focusReadingMode,
                                     translation = state.translations[paragraph.id],
                                     showBilingual = settings.showBilingualText,
                                     onClick = { viewModel.selectParagraph(idx) },
@@ -319,24 +327,30 @@ fun ReaderScreen(
                         )
                 )
 
-                // Floating Top Glass Bar
-                TopGlassBar(
-                    bookTitle = state.book?.title ?: "VoiceReader",
-                    chapterTitle = state.activeChapter?.title ?: "Hazır",
-                    engineMode = settings.ttsEngineMode,
-                    engineAccent = engineAccent,
-                    showChaptersButton = !isFoldableExpanded,
-                    onOpenLibrary = { activeSheet = ActiveSheet.LIBRARY },
-                    onOpenChapters = { activeSheet = ActiveSheet.CHAPTERS },
-                    onOpenSearchBookmarks = { activeSheet = ActiveSheet.SEARCH_BOOKMARKS },
-                    onToggleEngine = { viewModel.toggleQuickEngine() },
-                    onOpenSettings = { activeSheet = ActiveSheet.SETTINGS },
+                // Floating Top Glass Bar (hidden in Focus Mode)
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = !state.focusReadingMode,
+                    enter = fadeIn(tween(220)),
+                    exit = fadeOut(tween(180)),
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .widthIn(max = 720.dp)
                         .statusBarsPadding()
                         .padding(horizontal = 12.dp, vertical = 8.dp)
-                )
+                ) {
+                    TopGlassBar(
+                        bookTitle = state.book?.title ?: "VoiceReader",
+                        chapterTitle = state.activeChapter?.title ?: "Hazır",
+                        engineMode = settings.ttsEngineMode,
+                        engineAccent = engineAccent,
+                        showChaptersButton = !isFoldableExpanded,
+                        onOpenLibrary = { activeSheet = ActiveSheet.LIBRARY },
+                        onOpenChapters = { activeSheet = ActiveSheet.CHAPTERS },
+                        onOpenSearchBookmarks = { activeSheet = ActiveSheet.SEARCH_BOOKMARKS },
+                        onToggleEngine = { viewModel.toggleQuickEngine() },
+                        onOpenSettings = { activeSheet = ActiveSheet.SETTINGS }
+                    )
+                }
 
                 // Transient Status / Error Banner
                 Column(
@@ -418,36 +432,69 @@ fun ReaderScreen(
                     }
                 }
 
-                // Bottom Floating Audio Dock
-                AudioDock(
-                    engineMode = settings.ttsEngineMode,
-                    voiceLabel = voiceLabel,
-                    moodLabel = state.activeMood,
-                    paragraphIndex = state.activeParagraphIndex,
-                    paragraphCount = (state.activeChapter?.paragraphs?.size ?: 1).coerceAtLeast(1),
-                    activeBatchRange = state.activeBatchRange,
-                    isPlaying = state.isPlaying,
-                    isLoadingAudio = state.isLoadingAudio,
-                    expressiveMode = settings.expressiveMode,
-                    liveTranslateEnabled = settings.liveTranslateToTurkish,
-                    playbackSpeed = settings.playbackSpeed,
-                    sleepTimerBadge = sleepTimerBadge,
-                    progress = state.playbackProgress,
-                    positionMs = state.playbackPositionMs,
-                    durationMs = state.playbackDurationMs,
-                    onPlayPause = { viewModel.togglePlayPause() },
-                    onPrevParagraph = { viewModel.skipParagraph(-1) },
-                    onNextParagraph = { viewModel.skipParagraph(1) },
-                    onSeek = { viewModel.seekTo(it) },
-                    onCycleSpeed = { viewModel.cyclePlaybackSpeed() },
-                    onToggleExpressive = { viewModel.toggleExpressiveMode() },
-                    onToggleTranslate = { viewModel.toggleLiveTranslate() },
-                    onOpenTtsSettings = { activeSheet = ActiveSheet.SETTINGS },
+                // Bottom Floating Audio Dock (hidden in Focus Mode)
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = !state.focusReadingMode,
+                    enter = fadeIn(tween(220)),
+                    exit = fadeOut(tween(180)),
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .widthIn(max = 700.dp)
                         .navigationBarsPadding()
-                )
+                ) {
+                    AudioDock(
+                        engineMode = settings.ttsEngineMode,
+                        voiceLabel = voiceLabel,
+                        moodLabel = state.activeMood,
+                        paragraphIndex = state.activeParagraphIndex,
+                        paragraphCount = (state.activeChapter?.paragraphs?.size ?: 1).coerceAtLeast(1),
+                        activeBatchRange = state.activeBatchRange,
+                        isPlaying = state.isPlaying,
+                        isLoadingAudio = state.isLoadingAudio,
+                        expressiveMode = settings.expressiveMode,
+                        liveTranslateEnabled = settings.liveTranslateToTurkish,
+                        playbackSpeed = settings.playbackSpeed,
+                        sleepTimerBadge = sleepTimerBadge,
+                        progress = state.playbackProgress,
+                        positionMs = state.playbackPositionMs,
+                        durationMs = state.playbackDurationMs,
+                        onPlayPause = { viewModel.togglePlayPause() },
+                        onPrevParagraph = { viewModel.skipParagraph(-1) },
+                        onNextParagraph = { viewModel.skipParagraph(1) },
+                        onSeek = { viewModel.seekTo(it) },
+                        onCycleSpeed = { viewModel.cyclePlaybackSpeed() },
+                        onToggleExpressive = { viewModel.toggleExpressiveMode() },
+                        onToggleTranslate = { viewModel.toggleLiveTranslate() },
+                        onOpenTtsSettings = { activeSheet = ActiveSheet.SETTINGS }
+                    )
+                }
+
+                // Exit Focus Mode compact pill
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = state.focusReadingMode,
+                    enter = fadeIn(tween(200)),
+                    exit = fadeOut(tween(160)),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .navigationBarsPadding()
+                        .padding(16.dp)
+                ) {
+                    val exitI = remember { MutableInteractionSource() }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .pressBounce(exitI, 0.90f)
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(palette.surfaceGlass)
+                            .border(1.dp, engineAccent.copy(alpha = 0.6f), RoundedCornerShape(99.dp))
+                            .clickable(exitI, null) { viewModel.toggleFocusReadingMode() }
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                    ) {
+                        Icon(Icons.Rounded.FullscreenExit, contentDescription = null, tint = engineAccent, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Odak Modundan Çık", color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
             }
         }
 
@@ -517,13 +564,29 @@ fun ReaderScreen(
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
+            val (remChMin, remBookMin) = remember(state.book?.id, state.chapterIndex, state.activeParagraphIndex, settings.playbackSpeed) {
+                estimateRemainingMinutes(state)
+            }
             SearchAndBookmarksSheet(
                 bookTitle = state.book?.title ?: "VoiceReader",
+                chapterTitle = state.activeChapter?.title ?: "Bölüm",
                 bookmarks = state.bookmarks,
+                readingStats = state.readingStats,
+                remainingChapterMinutes = remChMin,
+                remainingBookMinutes = remBookMin,
+                recapText = state.recapText,
+                isLoadingRecap = state.isLoadingRecap,
+                recapError = state.recapError,
                 onSearch = { q -> viewModel.searchInBook(q) },
                 onJumpToSearchResult = { r -> viewModel.jumpToPosition(r.chapterIndex, r.paragraphIndex) },
                 onJumpToBookmark = { bm -> viewModel.jumpToBookmark(bm) },
+                onUpdateBookmarkNote = { id, note -> viewModel.updateBookmarkNote(id, note) },
                 onDeleteBookmark = { id -> viewModel.deleteBookmark(id) },
+                onExportNotesMarkdown = onExportNotesMarkdown,
+                onShareNotesMarkdown = onShareNotesMarkdown,
+                onRequestRecap = { force -> viewModel.requestRecap(force) },
+                onSetDailyGoalMinutes = { m -> viewModel.setDailyGoalMinutes(m) },
+                onEnterFocusMode = { if (!state.focusReadingMode) viewModel.toggleFocusReadingMode() },
                 onClose = { activeSheet = ActiveSheet.NONE }
             )
         }
@@ -567,6 +630,12 @@ fun ReaderScreen(
                 onSetThemeMode = { viewModel.setThemeMode(it) },
                 onToggleAutoScroll = { en -> viewModel.updateSettings { it.copy(autoScroll = en) } },
                 onToggleBilingual = { en -> viewModel.updateSettings { it.copy(showBilingualText = en) } },
+                onToggleAutoYerelSesLang = { en -> viewModel.setAutoSwitchYerelSesLanguage(en) },
+                onToggleSentenceFocus = { en -> viewModel.setSentenceFocusHighlight(en) },
+                onToggleFocusMode = {
+                    viewModel.toggleFocusReadingMode()
+                    activeSheet = ActiveSheet.NONE
+                },
                 onClose = { activeSheet = ActiveSheet.NONE }
             )
         }
@@ -715,6 +784,10 @@ private fun ParagraphItem(
     lineHeightMultiplier: Float,
     accent: Color,
     wordRange: Pair<Int, Int>?,
+    sentenceRanges: List<Pair<Int, Int>>,
+    sentenceIndex: Int,
+    sentenceFocusHighlight: Boolean,
+    focusReadingMode: Boolean,
     translation: String?,
     showBilingual: Boolean,
     onClick: () -> Unit,
@@ -755,21 +828,46 @@ private fun ParagraphItem(
     )
     val targetAlpha = when {
         highlighted -> 1f
+        focusReadingMode -> 0.38f
         isPlaying -> 0.56f
         else -> 0.94f
     }
     val iSource = remember { MutableInteractionSource() }
 
-    val annotatedText = remember(paragraph.text, wordRange, isActive, palette.wordHighlight, palette.textPrimary) {
+    val annotatedText = remember(
+        paragraph.text,
+        wordRange,
+        sentenceRanges,
+        sentenceIndex,
+        sentenceFocusHighlight,
+        isActive,
+        accent,
+        palette.textPrimary
+    ) {
         buildAnnotatedString {
             append(paragraph.text)
+            if (isActive && sentenceFocusHighlight && sentenceIndex in sentenceRanges.indices) {
+                val sr = sentenceRanges[sentenceIndex]
+                val sStart = sr.first.coerceIn(0, paragraph.text.length)
+                val sEnd = sr.second.coerceIn(sStart, paragraph.text.length)
+                if (sEnd > sStart) {
+                    addStyle(
+                        style = SpanStyle(
+                            background = accent.copy(alpha = 0.14f),
+                            color = palette.textPrimary
+                        ),
+                        start = sStart,
+                        end = sEnd
+                    )
+                }
+            }
             if (isActive && wordRange != null) {
                 val start = wordRange.first.coerceIn(0, paragraph.text.length)
                 val end = wordRange.second.coerceIn(start, paragraph.text.length)
                 if (end > start) {
                     addStyle(
                         style = SpanStyle(
-                            background = accent.copy(alpha = 0.30f),
+                            background = accent.copy(alpha = 0.34f),
                             color = palette.textPrimary,
                             fontWeight = FontWeight.SemiBold
                         ),
